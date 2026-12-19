@@ -1,0 +1,130 @@
+# Copyright(c) 2026 Sven Trittler
+#
+# This program and the accompanying materials are made available under the
+# terms of the Eclipse Public License v. 2.0 which is available at
+# http://www.eclipse.org/legal/epl-2.0, or the Eclipse Distribution License
+# v. 1.0 which is available at
+# http://www.eclipse.org/org/documents/edl-v10.php.
+#
+# SPDX-License-Identifier: EPL-2.0 OR BSD-3-Clause
+name: Code coverage
+
+on:
+  push:
+    branches: ['master']
+  pull_request:
+    branches: ['master']
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+env:
+  DOTNET_CLI_TELEMETRY_OPTOUT: '1'
+  DOTNET_NOLOGO: '1'
+  DOTNET_COVERAGE_TELEMETRY_OPTOUT: '1'
+  DOTNET_COVERAGE_NOLOGO: '1'
+  CMAKE_GENERATOR: Ninja
+  # Cross-process DDS tests must not depend on the runner's multicast network.
+  CYCLONEDDS_URI: >-
+    <CycloneDDS><Domain Id="any"><General>
+    <Interfaces><NetworkInterface address="127.0.0.1"/></Interfaces>
+    <AllowMulticast>false</AllowMulticast></General><Discovery>
+    <ParticipantIndex>auto</ParticipantIndex><MaxAutoParticipantIndex>32</MaxAutoParticipantIndex>
+    <Peers><Peer Address="127.0.0.1"/></Peers>
+    </Discovery></Domain></CycloneDDS>
+
+jobs:
+  coverage:
+    name: Generate and upload coverage reports
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    permissions:
+      contents: read
+      id-token: write
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Set up .NET SDK
+        uses: actions/setup-dotnet@v5
+        with:
+          dotnet-version: 9.0.x
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: '3.13'
+
+      - name: Install coverage tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends lcov
+          dotnet tool install --global dotnet-coverage
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Build selected Cyclone DDS source
+        run: bash scripts/bootstrap-native.sh
+
+      # The bridge compiles against Cyclone's internal headers and must match the
+      # Release-built ddsc:
+      # - -O1, not -O0: C99 inline helpers such as dds_writer_lock are not
+      #   exported by ddsc and must be inlined, or loading fails.
+      # - -DNDEBUG: internal structs have debug-only fields; without it their
+      #   layout differs from ddsc and the bridge corrupts memory.
+      - name: Configure C# binding with native coverage
+        run: >-
+          cmake -S . -B build
+          -DCMAKE_PREFIX_PATH="$PWD/build/_deps/cyclonedds-install"
+          -DCMAKE_BUILD_TYPE=Debug
+          -DCMAKE_C_FLAGS="--coverage -O1 -g -DNDEBUG"
+          -DCMAKE_SHARED_LINKER_FLAGS="--coverage"
+          -DCMAKE_EXE_LINKER_FLAGS="--coverage"
+          -DBUILD_CSHARP_EXAMPLES=OFF
+
+      - name: Build binding and tests
+        run: cmake --build build --config Debug --parallel
+
+      - name: Collect C# coverage
+        env:
+          CYCLONEDDS_CSHARP_NATIVE: ${{ github.workspace }}/build/lib
+        run: >-
+          dotnet-coverage collect
+          --output-format cobertura
+          --output coverage-csharp.xml
+          --include-files "$PWD/src/ddscsharp/tests/bin/Release/net9.0/Org.Eclipse.CycloneDDS.dll"
+          --
+          dotnet src/ddscsharp/tests/bin/Release/net9.0/Org.Eclipse.CycloneDDS.Tests.dll
+
+      - name: Run IDL generator tests for native coverage
+        run: ctest --test-dir build -C Debug -R '^idlcsharp$' --output-on-failure
+
+      - name: Collect native C coverage
+        run: |
+          lcov --capture \
+            --directory build/src/native \
+            --directory build/src/idlcsharp \
+            --base-directory "$PWD" \
+            --no-external \
+            --branch-coverage \
+            --output-file coverage-native-raw.info
+          lcov --extract coverage-native-raw.info \
+            "$PWD/src/native/*" \
+            "$PWD/src/idlcsharp/*" \
+            --branch-coverage \
+            --output-file coverage-native.info
+          lcov --summary coverage-native.info --branch-coverage
+
+      # Codecov is only set up for the upstream repository; pull requests and
+      # forks still build and collect coverage but do not upload.
+      - name: Upload coverage to Codecov
+        if: github.repository == 'eclipse-cyclonedds/cyclonedds-csharp' && github.event_name != 'pull_request'
+        uses: codecov/codecov-action@fb8b3582c8e4def4969c97caa2f19720cb33a72f # v7.0.0
+        with:
+          use_oidc: true
+          files: coverage-csharp.xml,coverage-native.info
+          fail_ci_if_error: true
