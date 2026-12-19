@@ -4,6 +4,7 @@
 [![Community](https://img.shields.io/badge/discord-join%20community-5865f2)](https://discord.gg/BkRYQPpZVV)
 [![NuGet](https://img.shields.io/nuget/v/Org.Eclipse.CycloneDDS?logo=nuget)](https://www.nuget.org/packages/Org.Eclipse.CycloneDDS)
 [![Downloads](https://img.shields.io/nuget/dt/Org.Eclipse.CycloneDDS?logo=nuget)](https://www.nuget.org/packages/Org.Eclipse.CycloneDDS)
+[![Code Coverage](https://codecov.io/gh/eclipse-cyclonedds/cyclonedds-csharp/graph/badge.svg)](https://codecov.io/github/eclipse-cyclonedds/cyclonedds-csharp)
 
 The official C# binding for [Eclipse Cyclone DDS](https://github.com/eclipse-cyclonedds/cyclonedds).
 
